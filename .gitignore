@@ -45,3 +45,6 @@ build/
 *.whl
 pos_autopartes.db
 frontend/package-lock.json
+
+# Caché local de referencias cruzadas de Promotive/SpecParts (se regenera solo)
+backend/promotive_cross_cache.json

@@ -33,6 +33,7 @@ import {
   Stack,
   Collapse,
   IconButton,
+  Tooltip,
 } from "@mui/material";
 import {
   Business,
@@ -58,6 +59,8 @@ import {
   ArrowBackIos,
   ArrowForwardIos,
   FiberManualRecord,
+  ContentCopy,
+  FileDownload,
 } from "@mui/icons-material";
 
 const PromotiveAPI = () => {
@@ -76,6 +79,10 @@ const PromotiveAPI = () => {
   const [vehicleData, setVehicleData] = useState(null);
   const [loadingVehicle, setLoadingVehicle] = useState(false);
   const [includePartes, setIncludePartes] = useState(false);
+  const [partsCopied, setPartsCopied] = useState(false);
+  // Estado del chequeo "¿está en nuestro catálogo?" por fila de la tabla de
+  // partes compatibles. Clave: índice de la fila. Valor: { status: 'loading'|'found'|'not_found'|'error', matches }
+  const [catalogChecks, setCatalogChecks] = useState({});
 
   // Estados para búsqueda de artículos
   const [searchTerm, setSearchTerm] = useState("");
@@ -143,6 +150,7 @@ const PromotiveAPI = () => {
 
     setLoadingVehicle(true);
     setVehicleData(null);
+    setCatalogChecks({});
 
     try {
       const params = new URLSearchParams({
@@ -163,6 +171,69 @@ const PromotiveAPI = () => {
       alert("Error en la búsqueda");
     } finally {
       setLoadingVehicle(false);
+    }
+  };
+
+  const handleCopyPartCodes = () => {
+    const parts = vehicleData?.compatible_parts || [];
+    if (parts.length === 0) return;
+    const text = parts.map((p) => p.code || p.safe_code || "").filter(Boolean).join(String.fromCharCode(10));
+    navigator.clipboard.writeText(text).then(() => {
+      setPartsCopied(true);
+      setTimeout(() => setPartsCopied(false), 2000);
+    });
+  };
+
+  const handleExportPartsCsv = () => {
+    const parts = vehicleData?.compatible_parts || [];
+    if (parts.length === 0) return;
+    const NL = String.fromCharCode(10);
+    const header = "Categoria,Producto,Marca,Codigo" + NL;
+    const rows = parts
+      .map((p) => {
+        const cells = [p.category, p.product, p.brand, p.code].map((v) => {
+          const val = (v || "").toString().replace(/"/g, '""');
+          return `"${val}"`;
+        });
+        return cells.join(",");
+      })
+      .join(NL);
+    const blob = new Blob([header + rows], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    const vehicleLabel = [
+      vehicleData?.basic_info?.brand,
+      vehicleData?.basic_info?.master_model || vehicleData?.basic_info?.model,
+    ]
+      .filter(Boolean)
+      .join("_")
+      .replace(/\s+/g, "_") || "vehiculo";
+    link.href = url;
+    link.download = `repuestos_${vehicleLabel}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const checkPartInCatalog = async (rowIndex, code, brand) => {
+    if (!code) return;
+    setCatalogChecks((prev) => ({ ...prev, [rowIndex]: { status: "loading" } }));
+    try {
+      const params = new URLSearchParams({ code });
+      if (brand) params.set("brand", brand);
+      const response = await fetch(`/api/products/check-code?${params}`);
+      const data = await response.json();
+      setCatalogChecks((prev) => ({
+        ...prev,
+        [rowIndex]: {
+          status: data.found ? "found" : "not_found",
+          matches: data.matches || [],
+        },
+      }));
+    } catch (error) {
+      console.error("Error verificando código en catálogo:", error);
+      setCatalogChecks((prev) => ({ ...prev, [rowIndex]: { status: "error" } }));
     }
   };
 
@@ -887,7 +958,7 @@ const PromotiveAPI = () => {
               {/* Partes compatibles */}
               {vehicleData.compatible_parts &&
                 vehicleData.compatible_parts.length > 0 && (
-                  <Accordion>
+                  <Accordion defaultExpanded>
                     <AccordionSummary expandIcon={<ExpandMore />}>
                       <Typography variant="subtitle1">
                         Partes Compatibles (
@@ -895,42 +966,143 @@ const PromotiveAPI = () => {
                       </Typography>
                     </AccordionSummary>
                     <AccordionDetails>
-                      <TableContainer component={Paper} elevation={0}>
-                        <Table size="small">
+                      {vehicleData.compatible_parts.some(
+                        (p) => p.matched_by === "engine_family"
+                      ) && (
+                        <Alert severity="warning" sx={{ mb: 2 }}>
+                          Esta versión exacta del vehículo no tiene partes
+                          cargadas en Promotive. Estas piezas vienen de
+                          vehículos que comparten el mismo motor (misma
+                          familia de motor), limitadas a motor, distribución,
+                          refrigeración, embrague y combustible. No incluye
+                          suspensión, frenos ni dirección: esas dependen de la
+                          carrocería, no del motor, y pueden no ser
+                          intercambiables. Verificá la aplicación antes de
+                          vender.
+                        </Alert>
+                      )}
+                      <Box
+                        sx={{
+                          display: "flex",
+                          gap: 1,
+                          mb: 2,
+                          justifyContent: "flex-end",
+                        }}
+                      >
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          startIcon={<ContentCopy />}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCopyPartCodes();
+                          }}
+                        >
+                          {partsCopied ? "Códigos copiados ✓" : "Copiar códigos"}
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="outlined"
+                          startIcon={<FileDownload />}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleExportPartsCsv();
+                          }}
+                        >
+                          Exportar CSV
+                        </Button>
+                      </Box>
+                      <TableContainer
+                        component={Paper}
+                        elevation={0}
+                        sx={{ maxHeight: 480 }}
+                      >
+                        <Table size="small" stickyHeader>
                           <TableHead>
                             <TableRow>
                               <TableCell>Categoría</TableCell>
                               <TableCell>Producto</TableCell>
                               <TableCell>Marca</TableCell>
                               <TableCell>Código</TableCell>
+                              <TableCell>Origen</TableCell>
+                              <TableCell>¿En Boxer?</TableCell>
                             </TableRow>
                           </TableHead>
                           <TableBody>
-                            {vehicleData.compatible_parts
-                              .slice(0, 10)
-                              .map((part, index) => (
+                            {vehicleData.compatible_parts.map((part, index) => {
+                              const check = catalogChecks[index];
+                              return (
                                 <TableRow key={index}>
-                                  <TableCell>
-                                    {part.category || "N/A"}
-                                  </TableCell>
+                                  <TableCell>{part.category || "N/A"}</TableCell>
                                   <TableCell>{part.product || "N/A"}</TableCell>
                                   <TableCell>{part.brand || "N/A"}</TableCell>
-                                  <TableCell>{part.code || "N/A"}</TableCell>
+                                  <TableCell sx={{ fontFamily: "monospace" }}>
+                                    {part.code || "N/A"}
+                                  </TableCell>
+                                  <TableCell>
+                                    {part.is_cross_reference ? (
+                                      <Chip
+                                        size="small"
+                                        label={part.oem ? "OEM" : "Equivalente"}
+                                        color={part.oem ? "primary" : "default"}
+                                        variant="outlined"
+                                      />
+                                    ) : (
+                                      <Chip size="small" label="Catálogo" variant="outlined" />
+                                    )}
+                                  </TableCell>
+                                  <TableCell>
+                                    {!check && (
+                                      <Button
+                                        size="small"
+                                        variant="outlined"
+                                        startIcon={<Search fontSize="small" />}
+                                        onClick={() =>
+                                          checkPartInCatalog(index, part.code, part.brand)
+                                        }
+                                      >
+                                        Buscar en Boxer
+                                      </Button>
+                                    )}
+                                    {check?.status === "loading" && (
+                                      <CircularProgress size={18} />
+                                    )}
+                                    {check?.status === "found" && (
+                                      <Tooltip
+                                        title={check.matches
+                                          .map(
+                                            (m) =>
+                                              `${m.name} · Stock: ${m.stock} · $${m.price} · ${m.location || "sin ubicación"}`
+                                          )
+                                          .join(" | ")}
+                                      >
+                                        <Chip
+                                          size="small"
+                                          icon={<CheckCircle />}
+                                          label={`En catálogo (stock ${check.matches[0]?.stock ?? "?"})`}
+                                          color="success"
+                                        />
+                                      </Tooltip>
+                                    )}
+                                    {check?.status === "not_found" && (
+                                      <Chip
+                                        size="small"
+                                        icon={<Error />}
+                                        label="No está en catálogo"
+                                        color="warning"
+                                        variant="outlined"
+                                      />
+                                    )}
+                                    {check?.status === "error" && (
+                                      <Chip size="small" label="Error al buscar" color="error" variant="outlined" />
+                                    )}
+                                  </TableCell>
                                 </TableRow>
-                              ))}
+                              );
+                            })}
                           </TableBody>
                         </Table>
                       </TableContainer>
-                      {vehicleData.compatible_parts.length > 10 && (
-                        <Typography
-                          variant="body2"
-                          color="text.secondary"
-                          sx={{ mt: 1 }}
-                        >
-                          Mostrando 10 de {vehicleData.compatible_parts.length}{" "}
-                          partes
-                        </Typography>
-                      )}
                     </AccordionDetails>
                   </Accordion>
                 )}
