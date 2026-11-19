@@ -16,7 +16,7 @@ from rsf_routes import router as rsf_router
 from promotive_routes import router as promotive_router
 from tiendanube_routes import router as tiendanube_router
 from mercadolibre_routes import router as mercadolibre_router
-from boxer_demo_routes import router as boxer_demo_router
+from boxer_demo_routes import router as boxer_demo_router, get_articulos as get_boxer_articulos
 from autopartes_ar_routes import router as autopartes_ar_router
 import os
 from dotenv import load_dotenv
@@ -239,6 +239,50 @@ def check_product_code(
                 "stock": p.stock,
                 "location": p.location,
             })
+
+    # Catálogo real de Boxer Gestión (la tabla local "products" es solo de muestra).
+    # cargados=1 trae artículos propios con stock; cargados=0 el catálogo de proveedores.
+    try:
+        seen = set()
+        for cargados in (1, 0):
+            for q in dict.fromkeys([code.strip(), target]):
+                if len(q) < 2:
+                    continue
+                res = get_boxer_articulos(q=q, page=1, proveedor_id="", stock=0, sin_stock=0, cargados=cargados)
+                for a in res.get("articulos", []):
+                    fields = [a["articulo"], a["original"], a["auxiliar"], a["auxiliar2"], a["auxiliar3"]]
+                    if not any(_normalize_code(f) == target for f in fields if f and f != "—"):
+                        continue
+                    key = (a["id"], cargados)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    matches.append({
+                        "id": a["id"],
+                        "source": "boxer",
+                        "propio": bool(cargados),
+                        "name": a["descripcion"],
+                        "brand": a["marca"],
+                        "internal_code": a["articulo"],
+                        "original_code": a["original"],
+                        "supplier_code": a["auxiliar"],
+                        "proveedor": a["proveedor"],
+                        "rubro": a["rubro"],
+                        "subrubro": a["subrubro"],
+                        "price": a["precioVenta"],
+                        "price_list": a["precioLista"],
+                        "price_cost": a["precioCosto"],
+                        "iva": a["iva"],
+                        "stock": a["stock"],
+                        "location": None,
+                        "fecha_ultima_venta": a["fecha_ultima_venta"],
+                        "fecha_ultima_compra": a["fecha_ultima_compra"],
+                        "activo": a["activo"],
+                    })
+            if matches:
+                break
+    except Exception as e:
+        print(f"[check-code] No se pudo consultar Boxer Gestión: {e}")
 
     if brand and len(matches) > 1:
         brand_norm = brand.strip().upper()

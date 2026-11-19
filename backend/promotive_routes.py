@@ -1,22 +1,28 @@
-"""
+﻿"""
 Rutas API para integración con Promotive/SpecParts
 """
 
 from fastapi import APIRouter, HTTPException, Query
 from typing import Optional, Dict, Any, List
 import logging
+import os
+import re
+import time
 from pydantic import BaseModel
 from promotive_api_service import get_promotive_service, PromotiveAPIService
+import promotive_store
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/promotive", tags=["promotive"])
 
-# Variable global para mantener la instancia del servicio con credenciales
-promotive_service = None
+# Variable global para mantener la instancia del servicio con credenciales.
+# Si hay credenciales en el .env se crea al arrancar (se autentica sola al primer uso),
+# así el front no necesita pedirlas ni guardarlas.
+promotive_service = PromotiveAPIService() if (os.getenv('PROMOTIVE_CLIENT_ID') and os.getenv('PROMOTIVE_CLIENT_SECRET')) else None
 
 class PromotiveLoginRequest(BaseModel):
-    client_id: str
-    client_secret: str
+    client_id: str = ""
+    client_secret: str = ""
 
 # Categorías de motor/tren motriz: seguras de generalizar entre vehículos que
 # comparten la misma familia de motor, aunque sean modelos distintos (p. ej.
@@ -29,6 +35,12 @@ _ENGINE_SAFE_KEYWORDS = [
 _CHASSIS_KEYWORDS = ["SUSPENSI", "FRENO", "DIRECCI", "CARROCER"]
 
 
+def _oem_key(code: Optional[str]) -> Optional[str]:
+    """Primeros 9 caracteres alfanuméricos del código (ej. '06H 121 026 AF' -> '06H121026')."""
+    k = re.sub(r"[^A-Za-z0-9]", "", code or "").upper()[:9]
+    return k if len(k) == 9 and any(c.isdigit() for c in k) else None
+
+
 def _is_engine_safe_category(category: Optional[str]) -> bool:
     if not category:
         return False
@@ -39,7 +51,7 @@ def _is_engine_safe_category(category: Optional[str]) -> bool:
 
 
 async def _fetch_all_parts_for_vehicle(
-    service: PromotiveAPIService, vehicle_id, max_pages: int = 10
+    service: PromotiveAPIService, vehicle_id, max_pages: int = 50
 ) -> List[Dict[str, Any]]:
     """Recorre todas las páginas de /part/list para un vehicle_id puntual."""
     all_parts: List[Dict[str, Any]] = []
@@ -56,7 +68,7 @@ async def _fetch_all_parts_for_vehicle(
 
 
 async def _expand_parts_with_cross_refs(
-    service: PromotiveAPIService, all_parts: List[Dict[str, Any]], max_parts_to_expand: int = 30
+    service: PromotiveAPIService, all_parts: List[Dict[str, Any]], max_parts_to_expand: int = 1000
 ) -> List[Dict[str, Any]]:
     """
     Expande cada parte "base" con sus marcas equivalentes (campo "cross" de
@@ -84,6 +96,7 @@ async def _expand_parts_with_cross_refs(
                 "oem": cross.get("oem"),
                 "is_cross_reference": True,
                 "base_code": part.get("code"),
+                "matched_by": part.get("matched_by"),
             })
     # Partes fuera del tope, sin expandir (se listan igual, sin cruces)
     for part in all_parts[max_parts_to_expand:]:
@@ -100,8 +113,8 @@ async def promotive_login(request: PromotiveLoginRequest):
         from promotive_api_service import PromotiveAPIService
         global promotive_service
         promotive_service = PromotiveAPIService(
-            client_id=request.client_id,
-            client_secret=request.client_secret
+            client_id=request.client_id or None,
+            client_secret=request.client_secret or None
         )
         
         success = await promotive_service.authenticate()
@@ -254,40 +267,27 @@ async def get_complete_vehicle_info(
         parts_vehicle_id = vehicle_data.get("id") or vehicle_data.get("code")
         compatible_parts = None
         parts_source = None  # "exact" | "engine_family" | None
+        parts_info = None
+        parts_detail = None
         if include_parts and parts_vehicle_id:
             try:
                 all_parts = await _fetch_all_parts_for_vehicle(promotive_service, parts_vehicle_id)
 
-                if all_parts:
-                    parts_source = "exact"
-                else:
-                    # El vehicle_id exacto de la patente no tiene partes cargadas
-                    # (pasa con versiones/trims poco comunes: AT vs MT, etc.).
-                    # Fallback: buscar en vehículos HERMANOS que comparten la
-                    # misma familia de motor (p. ej. EA211 = Golf VII, Polo,
-                    # T-Cross, Virtus...). Solo para categorías de motor/tren
-                    # motriz, NUNCA suspensión/frenos/dirección: esas dependen
-                    # de la carrocería, no del motor, y un Polo con el mismo
-                    # motor puede tener chasis distinto al Golf.
-                    engine_family = vehicle_data.get("engine_family")
-                    if engine_family:
-                        sibling_ids = await promotive_service.get_vehicle_ids_by_engine_family(engine_family)
-                        # Tope de seguridad: hasta 40 vehículos hermanos (cada uno es 1 request)
-                        sibling_ids = [i for i in sibling_ids if i != parts_vehicle_id][:40]
-                        seen_by_id: Dict[int, Dict[str, Any]] = {}
-                        for sib_id in sibling_ids:
-                            sib_parts = await _fetch_all_parts_for_vehicle(promotive_service, sib_id, max_pages=2)
-                            for p in sib_parts:
-                                if _is_engine_safe_category(p.get("category")):
-                                    seen_by_id[p["id"]] = p
-                        all_parts = list(seen_by_id.values())
-                        if all_parts:
-                            parts_source = "engine_family"
+                for p in all_parts:
+                    p["matched_by"] = "exact"
+                exact_ids = {p.get("id") for p in all_parts}
 
+                # Solo partes que el catálogo asocia exactamente a este vehículo
+                # (no se completa con vehículos hermanos: una ficha de hermano
+                # puede cubrir otros motores y traer repuestos incorrectos).
                 compatible_parts = await _expand_parts_with_cross_refs(promotive_service, all_parts) if all_parts else []
-                if parts_source:
-                    for p in compatible_parts:
-                        p["matched_by"] = parts_source
+                parts_source = "exact" if all_parts else None
+                parts_detail = []
+                for p in all_parts:
+                    detail = await promotive_service.get_part_detail(p.get("id")) if p.get("id") else None
+                    if detail:
+                        parts_detail.append({"id": p.get("id"), **detail})
+                parts_info = {"exact": len(all_parts)}
             except Exception as e:
                 logger.warning(f"No se pudieron obtener partes compatibles: {e}")
 
@@ -295,7 +295,9 @@ async def get_complete_vehicle_info(
         complete_info = {
             "basic_info": vehicle_data,
             "technical_details": enriched_data,
-            "compatible_parts": compatible_parts
+            "compatible_parts": compatible_parts,
+            "parts_info": parts_info,
+            "parts_detail": parts_detail
         }
         
         return {
@@ -358,60 +360,57 @@ async def get_compatible_parts(
 async def search_parts(
     search: str = Query(..., description="Término de búsqueda"),
     page: int = Query(1, description="Página de resultados"),
-    limit: int = Query(100, description="Límite de resultados por página")
+    limit: int = Query(100, description="Límite de resultados por página"),
+    refresh: bool = Query(False, description="Ignorar lo guardado y consultar a Promotive")
 ):
     """
-    Busca partes por término de búsqueda
+    Busca partes por código (propio, equivalente u OEM) o texto.
+    Las búsquedas se guardan en promotive_cache.db: si tienen menos de PROMOTIVE_CACHE_DAYS días
+    se responde sin consultar a Promotive; pasado ese plazo se vuelve a consultar.
     """
-    try:
-        global promotive_service
-        if promotive_service is None:
-            raise HTTPException(status_code=401, detail="No hay conexión activa. Debe autenticarse primero.")
-        
-        # Para búsqueda general, usamos el endpoint de partes sin vehicle_id
-        params = {
-            "lang": 1,
-            "search": search,
-            "page": page,
-            "limit": min(limit, 100)
-        }
-        
-        import requests
-        response = requests.get(
-            f"{promotive_service.base_url}/part/list",
-            params=params,
-            headers=promotive_service._get_headers(),
-            timeout=30
-        )
-        
-        if response.status_code in [401, 403]:
-            # Intentar reautenticar
-            if await promotive_service.authenticate():
-                response = requests.get(
-                    f"{promotive_service.base_url}/part/list",
-                    params=params,
-                    headers=promotive_service._get_headers(),
-                    timeout=30
-                )
-            else:
-                raise HTTPException(status_code=401, detail="Error de autenticación")
-        
-        response.raise_for_status()
-        parts_data = response.json()
-        
+    limit = min(limit, 100)
+
+    def respuesta(data, paging, fetched_at, hit, stale=False):
         return {
             "success": True,
             "message": f"Búsqueda de partes completada para: {search}",
-            "data": parts_data.get("data", []),
+            "data": data,
             "pagination": {
                 "page": page,
                 "limit": limit,
-                "total": parts_data.get("total", 0)
-            }
+                "total": paging.get("total", 0),
+                "pages": paging.get("pages", 0)
+            },
+            "cache": {"hit": hit, "stale": stale, "fetched_at": fetched_at}
         }
-        
+
+    try:
+        guardada = promotive_store.get_query(search, page, limit)
+        if guardada and guardada["fresh"] and not refresh:
+            return respuesta(guardada["data"], guardada["paging"], guardada["fetched_at"], hit=True)
+
+        global promotive_service
+        try:
+            if promotive_service is None:
+                raise HTTPException(status_code=401, detail="No hay conexión activa. Debe autenticarse primero.")
+            parts_data = await promotive_service.search_parts(search, page=page, limit=limit)
+        except Exception as e:
+            if guardada:  # Promotive no responde: mejor datos viejos que ninguno
+                logger.warning(f"Promotive no respondió para '{search}', se usa lo guardado (vencido): {e}")
+                return respuesta(guardada["data"], guardada["paging"], guardada["fetched_at"], hit=True, stale=True)
+            raise
+
+        fetched_at = promotive_store.save_query(search, page, limit, parts_data) or int(time.time())
+        return respuesta(parts_data.get("data", []), parts_data.get("paging", {}), fetched_at, hit=False)
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Error en búsqueda de partes: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/cache/status")
+async def promotive_cache_status():
+    """Estado del caché de búsquedas de Promotive (cantidad, vencidas, tamaño)."""
+    return promotive_store.stats()

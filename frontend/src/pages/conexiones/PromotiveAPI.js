@@ -65,9 +65,9 @@ import {
 
 const PromotiveAPI = () => {
   const [isConnected, setIsConnected] = useState(false);
-  const [clientId, setClientId] = useState("8e4aa28708151c851ddceb70bd5cc8be");
+  const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState(
-    "45bd24d82eba8b8194d2c7fff2db027eb006768fc8241c2810f51daa716f8895"
+    ""
   );
   const [tabValue, setTabValue] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -955,6 +955,109 @@ const PromotiveAPI = () => {
                 </Accordion>
               )}
 
+              {/* Ficha completa de cada parte exacta */}
+              {vehicleData.parts_detail && vehicleData.parts_detail.length > 0 && (
+                <Accordion defaultExpanded>
+                  <AccordionSummary expandIcon={<ExpandMore />}>
+                    <Typography variant="subtitle1">
+                      Ficha completa de las partes ({vehicleData.parts_detail.length})
+                    </Typography>
+                  </AccordionSummary>
+                  <AccordionDetails>
+                    {vehicleData.parts_detail.map((d) => {
+                      const bi = vehicleData.basic_info || {};
+                      const fits = (d.vehicles || []).filter(
+                        (v) => v.model === bi.model && v.version === bi.version
+                      );
+                      return (
+                        <Paper key={d.id} variant="outlined" sx={{ p: 2, mb: 2 }}>
+                          <Typography variant="h6">
+                            {d.brand} {d.code}
+                          </Typography>
+                          <Typography variant="body2" color="text.secondary" gutterBottom>
+                            {d.category} · {d.product}
+                            {d.description ? ` · ${d.description}` : ""}
+                          </Typography>
+                          <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mb: 1 }}>
+                            <Chip size="small" label={`ID ${d.id}`} />
+                            {d.is_kit ? <Chip size="small" label="Kit" /> : null}
+                            {d.oem ? <Chip size="small" label="OEM" /> : null}
+                            {d.discontinued ? <Chip size="small" color="warning" label="Discontinuado" /> : null}
+                            {d.national_industry ? <Chip size="small" label="Industria nacional" /> : null}
+                            {(d.ean || []).map((e) => (
+                              <Chip key={e} size="small" variant="outlined" label={`EAN ${e}`} />
+                            ))}
+                          </Box>
+                          {d.observation && (
+                            <Typography variant="body2" sx={{ mb: 1 }}>
+                              Observación: {d.observation}
+                            </Typography>
+                          )}
+                          {["package_weight", "package_length", "package_width", "package_height"].some((k) => d[k]) && (
+                            <Typography variant="body2" sx={{ mb: 1 }}>
+                              Embalaje: peso {d.package_weight ?? "-"} · largo {d.package_length ?? "-"} ·
+                              ancho {d.package_width ?? "-"} · alto {d.package_height ?? "-"}
+                            </Typography>
+                          )}
+                          {(d.pictures || []).length > 0 && (
+                            <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mb: 1 }}>
+                              {d.pictures.map((pic, i) => (
+                                <a key={i} href={pic.image_url} target="_blank" rel="noreferrer">
+                                  <img src={pic.image_url} alt={d.code} style={{ height: 90, borderRadius: 4 }} />
+                                </a>
+                              ))}
+                            </Box>
+                          )}
+                          {(d.attributes || []).length > 0 && (
+                            <Typography variant="body2" sx={{ mb: 1 }}>
+                              <b>Atributos:</b>{" "}
+                              {d.attributes.map((a) => `${a.name}: ${a.value}${a.unit ? " " + a.unit : ""}`).join(" · ")}
+                            </Typography>
+                          )}
+                          {(d.components || []).length > 0 && (
+                            <Typography variant="body2" sx={{ mb: 1 }}>
+                              <b>Componentes:</b>{" "}
+                              {d.components.map((c) => `${c.product} (${c.brand} ${c.code})`).join(" · ")}
+                            </Typography>
+                          )}
+                          {(d.links || []).length > 0 && (
+                            <Typography variant="body2" sx={{ mb: 1 }}>
+                              <b>Links:</b>{" "}
+                              {d.links.map((l, i) => (
+                                <a key={i} href={l.link} target="_blank" rel="noreferrer" style={{ marginRight: 8 }}>
+                                  {l.link}
+                                </a>
+                              ))}
+                            </Typography>
+                          )}
+                          {(d.cross || []).length > 0 && (
+                            <Typography variant="body2" sx={{ mb: 1 }}>
+                              <b>Referencias cruzadas ({d.cross.length}):</b>{" "}
+                              {d.cross.map((c) => `${c.brand} ${c.code}`).join(" · ")}
+                            </Typography>
+                          )}
+                          <Typography variant="body2" sx={{ mb: 0.5 }}>
+                            <b>
+                              Aplica a este vehículo ({bi.master_model} {bi.model} {bi.version}):
+                            </b>{" "}
+                            {fits.length > 0 ? "Sí" : "No figura en la lista de aplicaciones"}
+                          </Typography>
+                          <Typography variant="body2" color="text.secondary">
+                            <b>Vehículos compatibles ({(d.vehicles || []).length}):</b>{" "}
+                            {(d.vehicles || [])
+                              .map(
+                                (v) =>
+                                  `${v.brand} ${v.model} ${v.version} ${v.engine_code || ""} (${v.sold_from_year || "?"}-${v.sold_until_year || "?"})`
+                              )
+                              .join(" · ")}
+                          </Typography>
+                        </Paper>
+                      );
+                    })}
+                  </AccordionDetails>
+                </Accordion>
+              )}
+
               {/* Partes compatibles */}
               {vehicleData.compatible_parts &&
                 vehicleData.compatible_parts.length > 0 && (
@@ -970,15 +1073,11 @@ const PromotiveAPI = () => {
                         (p) => p.matched_by === "engine_family"
                       ) && (
                         <Alert severity="warning" sx={{ mb: 2 }}>
-                          Esta versión exacta del vehículo no tiene partes
-                          cargadas en Promotive. Estas piezas vienen de
-                          vehículos que comparten el mismo motor (misma
-                          familia de motor), limitadas a motor, distribución,
-                          refrigeración, embrague y combustible. No incluye
-                          suspensión, frenos ni dirección: esas dependen de la
-                          carrocería, no del motor, y pueden no ser
-                          intercambiables. Verificá la aplicación antes de
-                          vender.
+                          Algunas piezas vienen de vehículos que comparten la
+                          misma familia de motor y solo se incluyen si
+                          comparten al menos un código OEM (9 caracteres) con
+                          una parte exacta del mismo producto. Verificá la
+                          aplicación antes de vender.
                         </Alert>
                       )}
                       <Box
@@ -1032,7 +1131,8 @@ const PromotiveAPI = () => {
                             {vehicleData.compatible_parts.map((part, index) => {
                               const check = catalogChecks[index];
                               return (
-                                <TableRow key={index}>
+                                <React.Fragment key={index}>
+                                <TableRow>
                                   <TableCell>{part.category || "N/A"}</TableCell>
                                   <TableCell>{part.product || "N/A"}</TableCell>
                                   <TableCell>{part.brand || "N/A"}</TableCell>
@@ -1068,21 +1168,12 @@ const PromotiveAPI = () => {
                                       <CircularProgress size={18} />
                                     )}
                                     {check?.status === "found" && (
-                                      <Tooltip
-                                        title={check.matches
-                                          .map(
-                                            (m) =>
-                                              `${m.name} · Stock: ${m.stock} · $${m.price} · ${m.location || "sin ubicación"}`
-                                          )
-                                          .join(" | ")}
-                                      >
-                                        <Chip
-                                          size="small"
-                                          icon={<CheckCircle />}
-                                          label={`En catálogo (stock ${check.matches[0]?.stock ?? "?"})`}
-                                          color="success"
-                                        />
-                                      </Tooltip>
+                                      <Chip
+                                        size="small"
+                                        icon={<CheckCircle />}
+                                        label={`En Boxer (${check.matches.length})`}
+                                        color="success"
+                                      />
                                     )}
                                     {check?.status === "not_found" && (
                                       <Chip
@@ -1098,6 +1189,41 @@ const PromotiveAPI = () => {
                                     )}
                                   </TableCell>
                                 </TableRow>
+                                {check?.status === "found" && check.matches.map((m, mi) => {
+                                  const campos = [
+                                    ["Artículo", m.name],
+                                    ["Código", m.internal_code],
+                                    ["Original", m.original_code],
+                                    ["Auxiliar", m.supplier_code],
+                                    ["Marca", m.brand],
+                                    ["Proveedor", m.proveedor],
+                                    ["Rubro", m.rubro],
+                                    ["Subrubro", m.subrubro],
+                                    ["Stock", m.stock],
+                                    ["Venta", m.price != null ? `$${Number(m.price).toLocaleString("es-AR")}` : null],
+                                    ["Lista", m.price_list ? `$${Number(m.price_list).toLocaleString("es-AR")}` : null],
+                                    ["Costo", m.price_cost ? `$${Number(m.price_cost).toLocaleString("es-AR")}` : null],
+                                    ["IVA", m.iva != null ? `${m.iva}%` : null],
+                                    ["Últ. venta", m.fecha_ultima_venta],
+                                    ["Últ. compra", m.fecha_ultima_compra],
+                                    ["Ubicación", m.location],
+                                  ].filter(([, v]) => v !== null && v !== undefined && v !== "" && v !== "—");
+                                  return (
+                                    <TableRow key={`boxer-${index}-${mi}`} sx={{ bgcolor: "#e8f5e9" }}>
+                                      <TableCell colSpan={6} sx={{ py: 1, borderLeft: "4px solid #2e7d32" }}>
+                                        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 2, alignItems: "baseline" }}>
+                                          <Chip size="small" color="success" icon={<CheckCircle />} label={m.propio ? "En Boxer (propio)" : "En Boxer (catálogo proveedor)"} />
+                                          {campos.map(([k, v]) => (
+                                            <Typography key={k} variant="body2">
+                                              <b>{k}:</b> {String(v)}
+                                            </Typography>
+                                          ))}
+                                        </Box>
+                                      </TableCell>
+                                    </TableRow>
+                                  );
+                                })}
+                                </React.Fragment>
                               );
                             })}
                           </TableBody>

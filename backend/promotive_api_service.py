@@ -1,8 +1,9 @@
-"""
+﻿"""
 Servicio para integración con API de Promotive/SpecParts
 Permite consultar vehículos por patente/VIN y obtener información técnica completa
 """
 
+import asyncio
 import requests
 import logging
 from typing import Optional, Dict, Any, List
@@ -265,6 +266,43 @@ class PromotiveAPIService:
             logger.error(f"Error consultando partes: {e}")
             raise Exception(f"Error en consulta de partes: {str(e)}")
 
+    async def search_parts(self, search: str, page: int = 1, limit: int = 50) -> Dict[str, Any]:
+        """
+        Búsqueda de partes por código o texto (GET /part/list?search=).
+        El filtro "search" ignora espacios/guiones/mayúsculas, acepta códigos
+        parciales y también matchea referencias cruzadas y OEM. Devuelve las
+        fichas completas (atributos, vehículos, cruces, fotos).
+        Reintenta ante 401/403 (reautenticando) y ante 429 respetando retry_after.
+        """
+        if not await self._ensure_authenticated():
+            raise Exception("No se pudo autenticar con SpecParts API")
+
+        params = {"lang": 1, "search": search, "page": page, "limit": min(limit, 100)}
+        reauthenticated = False
+        for attempt in range(3):
+            response = await asyncio.to_thread(
+                requests.get, f"{self.base_url}/part/list",
+                params=params, headers=self._get_headers(), timeout=30
+            )
+            if response.status_code in [401, 403] and not reauthenticated:
+                reauthenticated = True
+                if not await self.authenticate():
+                    raise Exception("Error de autenticación")
+                continue
+            if response.status_code == 429 and attempt < 2:
+                try:
+                    wait = float(response.json().get("retry_after", 5))
+                except Exception:
+                    wait = 5
+                await asyncio.sleep(min(wait, 15) + 0.5)
+                continue
+            break
+
+        if response.status_code == 429:
+            raise Exception("SpecParts alcanzó el límite de consultas por minuto, reintentá en unos segundos")
+        response.raise_for_status()
+        return response.json()
+
     async def get_vehicle_ids_by_engine_family(self, engine_family: str) -> List[int]:
         """
         Devuelve los vehicle_id de TODOS los vehículos (cualquier modelo) que
@@ -327,61 +365,58 @@ class PromotiveAPIService:
         except Exception as e:
             logger.warning(f"No se pudo guardar el caché de cross-references: {e}")
 
-    async def get_part_cross_references(self, part_id: int) -> List[Dict[str, Any]]:
+    async def get_part_detail(self, part_id: int) -> Optional[Dict[str, Any]]:
         """
-        Obtiene las referencias cruzadas (otras marcas equivalentes) de una
-        parte puntual vía /single-part/{id}, documentado por SpecParts.
-        /part/list solo devuelve la parte "base" (en este catálogo, casi
-        siempre SKF); las marcas equivalentes (Bosch, Dayco, Gates, INA,
-        códigos OEM, etc.) sólo aparecen en el campo "cross" de este endpoint.
-
-        Cachea en disco (TTL de CROSS_CACHE_TTL_DAYS) porque cada llamada
-        consume cupo mensual de la cuenta (ver "requests.left" en la respuesta).
+        Ficha completa de una parte vía /single-part/{id} (atributos, fotos,
+        cruces, vehículos compatibles, EAN, links, componentes, etc.).
+        Cacheada en disco CROSS_CACHE_TTL_DAYS días porque consume cupo mensual.
         """
         cache = self._load_cross_cache()
-        key = str(part_id)
+        key = f"detail:{part_id}"
         cached = cache.get(key)
         if cached:
             fetched_at = datetime.fromisoformat(cached["fetched_at"])
             if datetime.now() - fetched_at < timedelta(days=CROSS_CACHE_TTL_DAYS):
-                return cached["cross"]
+                return cached["detail"]
 
         if not await self._ensure_authenticated():
             raise Exception("No se pudo autenticar con SpecParts API")
 
         try:
-            response = requests.get(
-                f"{self.base_url}/single-part/{part_id}",
-                params={"output": "v1"},
-                headers=self._get_headers(),
-                timeout=30
-            )
-
+            def _get():
+                return requests.get(
+                    f"{self.base_url}/single-part/{part_id}",
+                    params={"output": "v1"},
+                    headers=self._get_headers(),
+                    timeout=30
+                )
+            response = _get()
             if response.status_code in [401, 403]:
                 if await self.authenticate():
-                    response = requests.get(
-                        f"{self.base_url}/single-part/{part_id}",
-                        params={"output": "v1"},
-                        headers=self._get_headers(),
-                        timeout=30
-                    )
+                    response = _get()
                 else:
                     raise Exception("Error de autenticación")
 
             if response.status_code == 404:
-                cross = []
+                detail = None
             else:
                 response.raise_for_status()
-                cross = response.json().get("cross", []) or []
+                detail = response.json()
+                if isinstance(detail, list):
+                    detail = detail[0] if detail else None
 
-            cache[key] = {"fetched_at": datetime.now().isoformat(), "cross": cross}
+            cache[key] = {"fetched_at": datetime.now().isoformat(), "detail": detail}
             self._save_cross_cache(cache)
-            return cross
+            return detail
 
         except requests.exceptions.RequestException as e:
-            logger.warning(f"No se pudieron obtener referencias cruzadas de la parte {part_id}: {e}")
-            return []
+            logger.warning(f"No se pudo obtener el detalle de la parte {part_id}: {e}")
+            return None
 
+    async def get_part_cross_references(self, part_id: int) -> List[Dict[str, Any]]:
+        """Referencias cruzadas (campo "cross") de /single-part/{id}."""
+        detail = await self.get_part_detail(part_id)
+        return (detail or {}).get("cross", []) or []
     def get_connection_status(self) -> Dict[str, Any]:
         """Obtiene el estado de la conexión"""
         return {
