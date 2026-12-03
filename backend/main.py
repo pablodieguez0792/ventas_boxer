@@ -18,6 +18,7 @@ from tiendanube_routes import router as tiendanube_router
 from mercadolibre_routes import router as mercadolibre_router
 from boxer_demo_routes import router as boxer_demo_router, get_articulos as get_boxer_articulos
 from autopartes_ar_routes import router as autopartes_ar_router
+from busqueda_vehiculo import router as busqueda_vehiculo_router
 import os
 from dotenv import load_dotenv
 from datetime import timedelta
@@ -132,6 +133,7 @@ app.include_router(tiendanube_router)
 app.include_router(mercadolibre_router)
 app.include_router(boxer_demo_router)
 app.include_router(autopartes_ar_router)
+app.include_router(busqueda_vehiculo_router)
 
 # Dependency to get database session
 def get_db():

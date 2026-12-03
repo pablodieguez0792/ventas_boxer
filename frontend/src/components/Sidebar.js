@@ -19,7 +19,6 @@ import {
   ChevronLeft as ChevronLeftIcon,
   ExpandLess,
   ExpandMore,
-  PointOfSale,
   ShoppingCart,
   Business,
 } from '@mui/icons-material';
@@ -31,19 +30,17 @@ const Sidebar = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [open, setOpen] = useState(false);
-  const [ventasOpen, setVentasOpen] = useState(true);
+  const [configOpen, setConfigOpen] = useState(true);
   const [promotiveOpen, setPromotiveOpen] = useState(true);
 
   const toggleDrawer = () => setOpen(!open);
 
-  const ventasItems = [
-    { path: '/ventas', label: 'Sistema de Ventas', icon: <PointOfSale /> },
+  const promotiveItems = [
+    { path: '/conexiones-api/promotive-articulos', label: 'Artículos', icon: <ShoppingCart /> },
   ];
 
-  const promotiveItems = [
-    { path: '/repuestos', label: 'Repuestos por vehículo', icon: <ShoppingCart /> },
+  const configItems = [
     { path: '/conexiones-api/promotive-api', label: 'Promotive - API', icon: <Business /> },
-    { path: '/conexiones-api/promotive-articulos', label: 'Artículos', icon: <ShoppingCart /> },
   ];
 
   const isActive = (path) => location.pathname === path || location.pathname.startsWith(path + '/');
@@ -164,11 +161,11 @@ const Sidebar = () => {
       <Divider />
 
       <List sx={{ pt: 2, flexGrow: 1 }}>
-        {renderSection('Ventas', ventasItems, ventasOpen, setVentasOpen)}
+        {renderSection('Promotive', promotiveItems, promotiveOpen, setPromotiveOpen)}
 
         <Divider sx={{ mx: 2, my: 1 }} />
 
-        {renderSection('Promotive', promotiveItems, promotiveOpen, setPromotiveOpen)}
+        {renderSection('Configuración', configItems, configOpen, setConfigOpen)}
       </List>
     </Drawer>
   );

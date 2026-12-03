@@ -17,6 +17,7 @@ import os
 import re
 import sqlite3
 import time
+from contextvars import ContextVar
 from contextlib import contextmanager
 from typing import Any, Dict, Optional
 
@@ -45,6 +46,15 @@ CREATE TABLE IF NOT EXISTS promotive_queries (
     PRIMARY KEY (query_key, page, per_page)
 );
 CREATE INDEX IF NOT EXISTS idx_promotive_queries_fetched ON promotive_queries (fetched_at);
+CREATE TABLE IF NOT EXISTS promotive_calls (
+    id       INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts       INTEGER NOT NULL,
+    kind     TEXT NOT NULL,
+    endpoint TEXT,
+    status   INTEGER,
+    term     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_promotive_calls_ts ON promotive_calls (ts);
 """
 
 
@@ -154,5 +164,55 @@ def stats() -> Dict[str, Any]:
             "mas_reciente": nuevo,
             "tamano_mb": round(os.path.getsize(DB_PATH) / 1048576, 2) if os.path.exists(DB_PATH) else 0,
         }
+    except Exception as e:
+        return {"error": str(e)}
+
+
+# Término de la búsqueda en curso, para asociarle las llamadas a la API
+current_term: ContextVar[Optional[str]] = ContextVar("promotive_term", default=None)
+
+
+def log_call(kind: str, endpoint: str = "", status: Optional[int] = None) -> None:
+    """Registra una llamada real a la API de Promotive (kind='api') o una búsqueda resuelta por caché (kind='cache')."""
+    try:
+        with _connect() as conn:
+            conn.execute(
+                "INSERT INTO promotive_calls (ts, kind, endpoint, status, term) VALUES (?,?,?,?,?)",
+                (int(time.time()), kind, endpoint, status, current_term.get()),
+            )
+    except Exception as e:
+        logger.warning(f"No se pudo registrar la llamada a Promotive: {e}")
+
+
+def metrics() -> Dict[str, Any]:
+    try:
+        ahora = time.time()
+        t = time.localtime(ahora)
+        hoy = int(time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1)))
+        mes = int(time.mktime((t.tm_year, t.tm_mon, 1, 0, 0, 0, 0, 0, -1)))
+        with _connect() as conn:
+            def n(where, *a):
+                return conn.execute(f"SELECT COUNT(*) FROM promotive_calls WHERE {where}", a).fetchone()[0]
+            api, cache = n("kind='api'"), n("kind='cache'")
+            busquedas_api = conn.execute(
+                "SELECT COUNT(DISTINCT term) FROM promotive_calls WHERE kind='api' AND term IS NOT NULL").fetchone()[0]
+            por_endpoint = [{"endpoint": r[0], "llamadas": r[1]} for r in conn.execute(
+                "SELECT endpoint, COUNT(*) FROM promotive_calls WHERE kind='api' GROUP BY endpoint ORDER BY 2 DESC")]
+            top = [{"busqueda": r[0], "llamadas": r[1]} for r in conn.execute(
+                "SELECT term, COUNT(*) c FROM promotive_calls WHERE kind='api' AND term IS NOT NULL "
+                "GROUP BY term ORDER BY c DESC LIMIT 5")]
+            desde = conn.execute("SELECT MIN(ts) FROM promotive_calls").fetchone()[0]
+            return {
+                "llamadas_api": api,
+                "llamadas_hoy": n("kind='api' AND ts>=?", hoy),
+                "llamadas_mes": n("kind='api' AND ts>=?", mes),
+                "errores": n("kind='api' AND (status IS NULL OR status>=400)"),
+                "busquedas_desde_cache": cache,
+                "busquedas_con_api": busquedas_api,
+                "promedio_llamadas_por_busqueda": round(api / busquedas_api, 2) if busquedas_api else 0,
+                "por_endpoint": por_endpoint,
+                "top_busquedas": top,
+                "registrando_desde": desde,
+            }
     except Exception as e:
         return {"error": str(e)}

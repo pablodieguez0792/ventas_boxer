@@ -62,6 +62,7 @@ import {
   ContentCopy,
   FileDownload,
 } from "@mui/icons-material";
+import MetricasPromotive from "../MetricasPromotive";
 
 const PromotiveAPI = () => {
   const [isConnected, setIsConnected] = useState(false);
@@ -358,6 +359,8 @@ const PromotiveAPI = () => {
           </Typography>
         </Box>
       </Box>
+
+      <Box sx={{ mb: 3 }}><MetricasPromotive /></Box>
 
       {/* Conexión y Credenciales */}
       <Card sx={{ mb: 3 }}>

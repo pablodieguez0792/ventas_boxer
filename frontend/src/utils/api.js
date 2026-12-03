@@ -95,6 +95,11 @@ const apiService = {
     }
   },
 
+  getPromotiveMetrics: async () => {
+    const response = await api.get(`${API_BASE_URLS[0]}/api/promotive/metrics`, { timeout: 10000 });
+    return response.data;
+  },
+
   searchPromotiveParts: async (search, page = 1, limit = 50, refresh = false) => {
     try {
       const response = await api.get(`${API_BASE_URLS[0]}/api/promotive/search/parts`, {
@@ -137,6 +142,15 @@ const apiService = {
     return response.data;
   },
   // ─────────────────────────────────────────────────────────────────────
+
+  // Artículos de Boxer para un repuesto + un vehículo identificado en Promotive (ficha del vehículo, códigos y equivalentes)
+  buscarPorVehiculo: async (term, v) => {
+    const response = await api.get(`${API_BASE_URLS[0]}/api/busqueda-vehiculo/buscar`, {
+      params: { term: term.trim(), vehicle_id: v.id, brand: v.brand, model: v.model, cc: v.cc, engine_code: v.engineCode, version: v.version, year: v.year, year_from: v.yearFrom, year_until: v.yearUntil, con_promotive: v.conPromotive },
+      timeout: 120000,
+    });
+    return response.data;
+  },
 
   // Por referencia: cuántos artículos de Boxer la tienen, cuántos son propios y cuánto stock hay
   checkReferenciasBoxer: async (codes) => {

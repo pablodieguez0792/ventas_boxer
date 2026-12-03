@@ -29,6 +29,8 @@ import {
   Divider,
   Tooltip,
   Collapse,
+  Switch,
+  FormControlLabel,
 } from '@mui/material';
 import {
   Search,
@@ -61,6 +63,7 @@ import NuevoArticulo from '../NuevoArticulo';
 import EnriquecerArticulo from '../EnriquecerArticulo';
 import EnriquecerMasivo from '../EnriquecerMasivo';
 import apiService from '../../utils/api';
+import VehiculoPatente, { useVehiculo, normalizarPatente, esPatenteOChasis } from './VehiculoPatente';
 
 const HEADER_AZUL = '#0B7FFF';
 const LIMITE_BUSQUEDA = 50; // resultados por búsqueda, tanto en Boxer como en Promotive
@@ -461,6 +464,29 @@ const DetalleEnriquecido = ({ partes, onBuscar, onFoto, buscado }) => (
 
 const PromotiveArticulos = () => {
   const [activeTab, setActiveTab] = useState(0); // 0=Artículos 1=Gestión 2=Enriquecedor
+  const [enriquecer, setEnriquecer] = useState(false); // Artículos: con el interruptor encendido funciona como el Enriquecedor
+  const esEnriq = activeTab === 2 || (activeTab === 0 && enriquecer);
+  const [patenteChasis, setPatenteChasis] = useState('');
+  const vehiculoPatente = useVehiculo(activeTab === 0 ? patenteChasis : '');
+  // Con patente/chasis identificado la búsqueda siempre es por vehículo (modelo + códigos equivalentes en Boxer);
+  // con "Enriquecer artículo" encendido además se confirma con la ficha del vehículo en Promotive
+  const vehCtx = useMemo(() => {
+    const b = vehiculoPatente.data?.basic_info;
+    const t = vehiculoPatente.data?.technical_details;
+    if (activeTab !== 0 || !b?.id) return null;
+    return {
+      id: b.id, brand: b.brand || '', model: b.master_model || b.model || '',
+      cc: b.engine_displacement_liters ?? t?.engine_displacement_liters ?? '',
+      engineCode: b.engine_code || t?.engine_code || '', version: b.version || '', year: b.reference_year || '', yearFrom: b.sold_from_year || '', yearUntil: b.sold_until_year || '', conPromotive: enriquecer,
+    };
+  }, [vehiculoPatente.data, activeTab, enriquecer]);
+  const vehModo = !!vehCtx;
+  // Hay una patente/chasis válido cuyo vehículo todavía se está identificando: no se busca hasta tenerlo
+  const vehPendiente = activeTab === 0 && esPatenteOChasis(normalizarPatente(patenteChasis)) && !vehiculoPatente.data && !vehiculoPatente.error;
+  const vehPendienteRef = useRef(false);
+  vehPendienteRef.current = vehPendiente;
+  const vehRef = useRef(null);
+  vehRef.current = vehCtx;
   const [searchTerm, setSearchTerm] = useState('');
   const [filterAutopartes, setFilterAutopartes] = useState('Autopartes');
   const [filterTodas, setFilterTodas] = useState('Todas');
@@ -539,18 +565,56 @@ const PromotiveArticulos = () => {
   const [boxerHayMas, setBoxerHayMas] = useState(false); // Boxer tiene más resultados que los 50 mostrados
   const [promotiveCache, setPromotiveCache] = useState(null); // { hit, stale, fetched_at } de la búsqueda principal en Promotive
   const searchSeq = useRef(0);
+  // Un artículo está "confirmado" si Promotive lo asocia a este vehículo (ficha del vehículo o ficha del código con el auto en su lista)
+  const confirmadoVeh = (a) => vehModo && (a.origen === 'Promotive'
+    || [...coincidencias(a, promotiveParts), ...(extraPorFila[a.id] || [])].some((p) => (p.vehicles || []).some((v) => v.id === vehCtx.id)));
   const codigoCache = useRef(new Map());
   const activeTabRef = useRef(0);
   activeTabRef.current = activeTab;
+  const esEnriqRef = useRef(false);
+  esEnriqRef.current = esEnriq;
   const promotiveSkipped = useRef(false); // la última búsqueda no consultó Promotive (pestañas que no son Enriquecedor)
 
   const fetchArticles = async (searchQ = null, page = 1, refrescar = false) => {
     if (!searchQ || searchQ.trim().length < 2) return;
     const q = searchQ.trim();
     const seq = ++searchSeq.current;
+    if (vehPendienteRef.current) { setLoadingArticles(false); return; } // se repite sola al identificarse el vehículo
     // La tabla de Artículos busca solo en Boxer; el Enriquecedor suma Promotive en paralelo.
-    const enriquecedor = activeTabRef.current === 2;
+    const enriquecedor = esEnriqRef.current;
     promotiveSkipped.current = !enriquecedor;
+    const veh = vehRef.current;
+    if (veh) {
+      // Boxer por vehículo; con "Enriquecer artículo" encendido además se busca el texto en Promotive (como el Enriquecedor)
+      setLoadingArticles(true);
+      setLoadingExtra(enriquecedor);
+      setArticlesError(null);
+      if (!enriquecedor) setPromotiveParts([]);
+      const avisos = [];
+      const errVeh = (e, def) => e?.response?.data?.detail || e?.message || def;
+      const vehP = apiService.buscarPorVehiculo(q, veh)
+        .then((res) => {
+          if (seq !== searchSeq.current) return [];
+          const rows = (res.articulos || []).map((a) => ({ ...mapBoxer(a), origen: a.origen, motivos: a.motivos || [] }));
+          setArticles(rows);
+          setTotalArticles(rows.length);
+          setNumPages(1);
+          setBoxerHayMas(false);
+          return res.promotive_parts || [];
+        })
+        .catch((e) => { avisos.push(`Boxer: ${errVeh(e, 'Error en la búsqueda por vehículo')}`); return []; })
+        .finally(() => { if (seq === searchSeq.current) setLoadingArticles(false); });
+      const textoP = !enriquecedor ? Promise.resolve(null) : apiService.searchPromotiveParts(q, page, LIMITE_BUSQUEDA, refrescar)
+        .catch((e) => { avisos.push(`Promotive: ${errVeh(e, 'Error')}`); return null; });
+      const [delVehiculo, texto] = await Promise.all([vehP, textoP]);
+      if (seq !== searchSeq.current) return;
+      const porTexto = texto?.parts || texto?.results || texto?.data || [];
+      setPromotiveParts([...delVehiculo, ...porTexto].filter((p, i, arr) => arr.findIndex((x) => x.id === p.id) === i));
+      setPromotiveCache(texto?.cache || null);
+      setLoadingExtra(false);
+      if (avisos.length) setArticlesError(avisos.join(' | '));
+      return;
+    }
     setLoadingArticles(true);
     setLoadingExtra(enriquecedor);
     setArticlesError(null);
@@ -678,8 +742,13 @@ const PromotiveArticulos = () => {
 
   // Si la búsqueda se hizo fuera del Enriquecedor (solo Boxer) y se pasa a esa pestaña, se repite para sumar Promotive
   useEffect(() => {
-    if (activeTab === 2 && promotiveSkipped.current && searchTerm.length >= 2) fetchArticles(searchTerm, currentPage);
+    if (esEnriq && promotiveSkipped.current && searchTerm.length >= 2) fetchArticles(searchTerm, currentPage);
   }, [activeTab]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Al prender/apagar "Enriquecer artículo" o identificar el vehículo, se repite la búsqueda en curso
+  useEffect(() => {
+    if (activeTab === 0 && searchTerm.length >= 2) fetchArticles(searchTerm, 1);
+  }, [enriquecer, vehCtx?.id, vehPendiente]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Re-fetch cuando cambia página (solo si hay búsqueda activa)
   useEffect(() => {
@@ -691,7 +760,7 @@ const PromotiveArticulos = () => {
   // Enriquecedor: a cada artículo de Boxer que no apareció en la búsqueda de Promotive
   // se le busca su ficha por sus propios códigos (original, artículo, auxiliares).
   useEffect(() => {
-    if (activeTab !== 2 || loadingExtra) return;
+    if (!esEnriq || loadingExtra) return;
     const pendientes = articles
       .filter((a) => a.fuente === 'Boxer')
       .slice(0, LIMITE_BUSQUEDA)
@@ -1195,7 +1264,7 @@ const PromotiveArticulos = () => {
         {/* ── Search & Filter Bar ── */}
         <Paper sx={{ p: 2, mb: 2, border: '1px solid #e4e4e7', boxShadow: 'none' }}>
           <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', flex: '1 1 280px', minWidth: 200 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', flex: activeTab === 0 ? '0 1 300px' : '1 1 280px', minWidth: 200 }}>
               <Chip label="V4" size="small" sx={{ bgcolor: '#0066CC', color: '#fff', borderRadius: 1, mr: 1, fontWeight: 700, fontSize: '0.7rem', height: 28 }} />
               <TextField
                 fullWidth size="small"
@@ -1212,6 +1281,30 @@ const PromotiveArticulos = () => {
                 }}
               />
             </Box>
+            {activeTab === 0 && (
+              <>
+            <TextField
+              size="small"
+              placeholder="Patente / chasis"
+              value={patenteChasis}
+              onChange={(e) => setPatenteChasis(e.target.value.toUpperCase())}
+              sx={{ width: 170 }}
+              InputProps={{
+                sx: { fontSize: '0.875rem' },
+                endAdornment: vehiculoPatente.cargando ? <InputAdornment position="end"><CircularProgress size={16} /></InputAdornment> : null,
+              }}
+            />
+            <Tooltip arrow title={enriquecer
+              ? (vehModo ? 'Busca por vehículo: ficha de Promotive del auto y equivalentes en Boxer' : 'Cruza los artículos con Promotive. Con patente o chasis busca por vehículo')
+              : (vehModo ? 'Apagado: busca en Boxer solo para el vehículo, sin consultar Promotive' : 'Apagado: busca solo en Boxer')}>
+              <FormControlLabel
+                sx={{ m: 0, whiteSpace: 'nowrap', '& .MuiFormControlLabel-label': { fontSize: '0.75rem', color: enriquecer ? '#2E7D32' : '#616161', fontWeight: enriquecer ? 700 : 400 } }}
+                control={<Switch size="small" color="success" checked={enriquecer} onChange={(e) => setEnriquecer(e.target.checked)} />}
+                label={<Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5 }}><AutoAwesome sx={{ fontSize: 14 }} />Enriquecer artículo</Box>}
+              />
+            </Tooltip>
+              </>
+            )}
             <FormControl size="small" sx={{ minWidth: 130 }}>
               <InputLabel sx={{ fontSize: '0.75rem' }}>Ordenar por</InputLabel>
               <Select value={ordenar} label="Ordenar por" onChange={e => setOrdenar(e.target.value)} sx={{ fontSize: '0.875rem' }}>
@@ -1244,6 +1337,8 @@ const PromotiveArticulos = () => {
           </Box>
         </Paper>
 
+        {activeTab === 0 && <VehiculoPatente valor={patenteChasis} estado={vehiculoPatente} />}
+
         {/* ── Table ── */}
         {articlesError && (
           <Alert severity="warning" sx={{ mb: 2 }} onClose={() => setArticlesError(null)}>
@@ -1258,12 +1353,14 @@ const PromotiveArticulos = () => {
               </Button>
             )}
             <Typography variant="caption" sx={{ color: '#757575' }}>
-              {loadingArticles ? 'Cargando...' : activeTab === 2
+              {loadingArticles ? 'Cargando...' : vehModo
+                ? `${displayedArticles.length} artículos`
+                : esEnriq
                 ? (() => { const cnt = displayedArticles.filter(a => a.fuente === 'Boxer').length; return `${cnt}${boxerHayMas ? '+' : ''} artículo${cnt !== 1 ? 's' : ''} Boxer`; })()
                 : `${displayedArticles.length}${boxerHayMas ? '+' : ''} de ${totalArticles}${boxerHayMas ? '+' : ''} artículo${totalArticles !== 1 ? 's' : ''}`}
             </Typography>
           </Box>
-          {(loadingArticles || loadingExtra || (activeTab === 2 && verificandoPromotive)) && (
+          {(loadingArticles || loadingExtra || (esEnriq && verificandoPromotive)) && (
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
               {!loadingArticles && loadingExtra && <Typography variant="caption" sx={{ color: '#9e9e9e' }}>Consultando otras fuentes...</Typography>}
               {!loadingArticles && !loadingExtra && verificandoPromotive && <Typography variant="caption" sx={{ color: '#9e9e9e' }}>Buscando fichas en Promotive… los que tengan ficha subirán al principio</Typography>}
@@ -1274,7 +1371,7 @@ const PromotiveArticulos = () => {
 
         {/* ── Tabla de artículos (solo Boxer). En el Enriquecedor se completa con la ficha de Promotive ── */}
         {(() => {
-          const enriq = activeTab === 2;
+          const enriq = esEnriq;
           // Boxer ya filtra por el texto buscado: no se vuelve a filtrar acá.
           const filasBase = displayedArticles.map(a => {
             if (!enriq) return { ...a, _partes: [], _directas: 0 };
@@ -1286,9 +1383,14 @@ const PromotiveArticulos = () => {
           // Los artículos con ficha en Promotive van primero. Mientras se verifican las fichas solo cuentan las halladas
           // por la búsqueda directa, así las filas no saltan una a una: el orden final se aplica al terminar.
           const tieneFicha = (a) => (verificandoPromotive ? a._directas : a._partes.length) > 0;
-          const filas = !enriq ? filasBase : filasBase
+          const filasOrden = (!enriq || vehModo) ? filasBase : filasBase
             .map((a, i) => ({ a, i }))
             .sort((x, y) => Number(tieneFicha(y.a)) - Number(tieneFicha(x.a)) || x.i - y.i)
+            .map((x) => x.a);
+          // En Artículos, lo que hay en stock va primero (se mantiene el orden anterior dentro de cada grupo)
+          const filas = activeTab !== 0 ? filasOrden : filasOrden
+            .map((a, i) => ({ a, i }))
+            .sort((x, y) => Number(Number(y.a.stock) > 0) - Number(Number(x.a.stock) > 0) || x.i - y.i)
             .map((x) => x.a);
           const conFicha = filasBase.filter((a) => a._partes.length > 0).length;
           // Si lo buscado es un código de Promotive (propio, OEM o equivalente), se muestra para qué autos sirve y sus equivalencias
@@ -1316,7 +1418,9 @@ const PromotiveArticulos = () => {
               <Typography variant="caption" display="block" sx={{ color: '#9e9e9e', fontSize: '0.6rem', lineHeight: 1.2, overflowWrap: 'anywhere' }}>Con IVA: {conIva}</Typography>
             </>
           );
-          const cargando = loadingArticles && filas.length === 0;
+          const cargando = (loadingArticles || vehPendiente) && filas.length === 0;
+          // En Artículos, mientras se busca, la tabla queda apagada con un indicador de carga al centro
+          const apagado = activeTab === 0 && (loadingArticles || vehPendiente) && filas.length > 0;
           return (
           <>
           {fichasBuscadas.length > 0 && (
@@ -1352,12 +1456,18 @@ const PromotiveArticulos = () => {
               </Collapse>
             </Paper>
           )}
-          {enriq && filas.length > 0 && !verificandoPromotive && (
+          {activeTab !== 0 && enriq && filas.length > 0 && !verificandoPromotive && (
             <Typography variant="caption" sx={{ display: 'block', mb: 0.5, color: '#2E7D32', fontWeight: 600 }}>
               {conFicha} de {filasBase.length} artículos tienen ficha en Promotive{conFicha > 0 ? ' · van primero' : ''}
             </Typography>
           )}
-          <TableContainer ref={tablaRef} component={Paper} sx={{ border: '1px solid #e4e4e7', boxShadow: 'none', borderRadius: 1, scrollMarginTop: 8 }}>
+          <Box sx={{ position: 'relative' }}>
+          {apagado && (
+            <Box sx={{ position: 'absolute', inset: 0, zIndex: 3, pointerEvents: 'none', display: 'flex', justifyContent: 'center', alignItems: 'flex-start' }}>
+              <Box sx={{ position: 'sticky', top: '40vh', mt: '8vh' }}><CircularProgress size={44} sx={{ color: HEADER_AZUL }} /></Box>
+            </Box>
+          )}
+          <TableContainer ref={tablaRef} component={Paper} sx={{ border: '1px solid #e4e4e7', boxShadow: 'none', borderRadius: 1, scrollMarginTop: 8, opacity: apagado ? 0.4 : 1, pointerEvents: apagado ? 'none' : 'auto', transition: 'opacity 0.15s' }}>
             <Table size="small" sx={{ tableLayout: 'fixed', width: '100%', '& .MuiTableCell-root': { px: 0.5 } }}>
               <colgroup>
                 <col style={{ width: '3%' }} />
@@ -1409,6 +1519,12 @@ const PromotiveArticulos = () => {
                         <TableCell align="center" sx={{ ...sep, ...dato }}>{art.auxiliar}</TableCell>
                         <TableCell sx={sep}>
                           <Typography variant="body2" sx={{ fontSize: '0.74rem', color: '#0066CC', lineHeight: 1.35, overflowWrap: 'anywhere' }}>{art.descripcion}</Typography>
+                          {confirmadoVeh(art) && (
+                            <Tooltip arrow title={art.origen === 'Promotive' ? (art.motivos || []).join(' · ') : 'La ficha de Promotive de este código incluye el vehículo'}>
+                              <Chip label="Confirmado Promotive" size="small"
+                                sx={{ mt: 0.3, fontSize: '0.6rem', height: 16, fontWeight: 700, bgcolor: '#E8F5E9', color: '#2E7D32', '& .MuiChip-label': { px: 0.7 } }} />
+                            </Tooltip>
+                          )}
                         </TableCell>
                         <TableCell align="center" sx={{ ...sep, py: 1 }}>{celdaPrecio(art.costoSinIva, art.costoConIva)}</TableCell>
                         <TableCell align="center" sx={{ ...sep, py: 1 }}>{celdaPrecio(art.listaSinIva, art.listaConIva)}</TableCell>
@@ -1421,7 +1537,7 @@ const PromotiveArticulos = () => {
                         <TableCell align="center" sx={{ ...sep, ...dato }}>{art.fechaAparicion}</TableCell>
                         <TableCell align="center">
                           {enriq ? (
-                            <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 0.4 }}>
+                            <Box sx={{ display: 'flex', flexWrap: activeTab === 0 ? 'wrap' : 'nowrap', alignItems: 'center', justifyContent: 'center', gap: 0.4 }}>
                               {buscandoFila[art.id]
                                 ? <Tooltip title="Buscando en Promotive" arrow><CircularProgress size={14} sx={{ color: '#2E7D32' }} /></Tooltip>
                                 : art._partes.length > 0
@@ -1435,15 +1551,24 @@ const PromotiveArticulos = () => {
                                   {abierto ? <KeyboardArrowUp sx={{ fontSize: 16 }} /> : <KeyboardArrowDown sx={{ fontSize: 16 }} />}
                                 </IconButton>
                               </Tooltip>
+                              {activeTab === 0 && (
+                                <>
+                                  <IconButton size="small" onClick={(e) => e.stopPropagation()} sx={{ color: '#757575', border: '1px solid #e0e0e0', borderRadius: 1, p: 0.4 }}><ViewList sx={{ fontSize: 13 }} /></IconButton>
+                                  <IconButton size="small" onClick={(e) => e.stopPropagation()} sx={{ color: '#757575', border: '1px solid #e0e0e0', borderRadius: 1, p: 0.4 }}><AddShoppingCart sx={{ fontSize: 13 }} /></IconButton>
+                                  <IconButton size="small" onClick={(e) => e.stopPropagation()} sx={{ color: '#757575', border: '1px solid #e0e0e0', borderRadius: 1, p: 0.4 }}><MoreVert sx={{ fontSize: 13 }} /></IconButton>
+                                </>
+                              )}
                             </Box>
                           ) : (
                             <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.4, justifyContent: 'center' }}>
+                              {activeTab !== 0 && (
                               <Tooltip title="Enriquecer" arrow>
                                 <IconButton size="small" onClick={() => setArticuloEnriquecer(art)}
                                   sx={{ color: '#2E7D32', border: '1px solid #2E7D32', borderRadius: 1, p: 0.4, '&:hover': { bgcolor: '#E8F5E9' } }}>
                                   <AutoAwesome sx={{ fontSize: 13 }} />
                                 </IconButton>
                               </Tooltip>
+                              )}
                               <IconButton size="small" sx={{ color: '#757575', border: '1px solid #e0e0e0', borderRadius: 1, p: 0.4 }}><ViewList sx={{ fontSize: 13 }} /></IconButton>
                               <IconButton size="small" sx={{ color: '#757575', border: '1px solid #e0e0e0', borderRadius: 1, p: 0.4 }}><AddShoppingCart sx={{ fontSize: 13 }} /></IconButton>
                               <IconButton size="small" sx={{ color: '#757575', border: '1px solid #e0e0e0', borderRadius: 1, p: 0.4 }}><MoreVert sx={{ fontSize: 13 }} /></IconButton>
@@ -1464,6 +1589,7 @@ const PromotiveArticulos = () => {
               </TableBody>
             </Table>
           </TableContainer>
+          </Box>
 
           </>
           );

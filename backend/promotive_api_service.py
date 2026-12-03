@@ -10,9 +10,12 @@ from typing import Optional, Dict, Any, List
 from datetime import datetime, timedelta
 import json
 import os
+import re
 from dotenv import load_dotenv
 
 load_dotenv()
+
+import promotive_store
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +24,33 @@ logger = logging.getLogger(__name__)
 # consulta de referencias cruzadas cada vez que alguien busca el mismo vehículo.
 CROSS_CACHE_FILE = os.path.join(os.path.dirname(__file__), "promotive_cross_cache.json")
 CROSS_CACHE_TTL_DAYS = 14
+
+class _TrackedHttp:
+    """Envuelve requests.get/post y registra cada llamada a la API de Promotive (métricas de costo)."""
+
+    @staticmethod
+    def _call(method, url, **kw):
+        path = "/" + url.split("://", 1)[-1].partition("/")[2].split("?")[0]
+        endpoint = re.sub(r"/\d+", "/{id}", path)
+        try:
+            resp = method(url, **kw)
+        except Exception:
+            promotive_store.log_call("api", endpoint, None)
+            raise
+        promotive_store.log_call("api", endpoint, resp.status_code)
+        return resp
+
+    @staticmethod
+    def get(url, **kw):
+        return _TrackedHttp._call(requests.get, url, **kw)
+
+    @staticmethod
+    def post(url, **kw):
+        return _TrackedHttp._call(requests.post, url, **kw)
+
+
+_http = _TrackedHttp
+
 
 class PromotiveAPIService:
     def __init__(self, client_id: str = None, client_secret: str = None):
@@ -57,7 +87,7 @@ class PromotiveAPIService:
                 "client_secret": self.client_secret
             }
             
-            response = requests.post(
+            response = _http.post(
                 self.auth_url,
                 json=payload,
                 timeout=30
@@ -115,7 +145,7 @@ class PromotiveAPIService:
             else:
                 params["vin"] = vin.strip().upper()
             
-            response = requests.get(
+            response = _http.get(
                 f"{self.base_url}/vehicle/identification",
                 params=params,
                 headers=self._get_headers(),
@@ -130,7 +160,7 @@ class PromotiveAPIService:
                 # Intentar reautenticar una vez
                 logger.warning("Token expirado, reautenticando...")
                 if await self.authenticate():
-                    response = requests.get(
+                    response = _http.get(
                         f"{self.base_url}/vehicle/identification",
                         params=params,
                         headers=self._get_headers(),
@@ -175,7 +205,7 @@ class PromotiveAPIService:
                 "limit": 100
             }
             
-            response = requests.get(
+            response = _http.get(
                 f"{self.base_url}/vehicle/list",
                 params=params,
                 headers=self._get_headers(),
@@ -185,7 +215,7 @@ class PromotiveAPIService:
             if response.status_code in [401, 403]:
                 # Intentar reautenticar una vez
                 if await self.authenticate():
-                    response = requests.get(
+                    response = _http.get(
                         f"{self.base_url}/vehicle/list",
                         params=params,
                         headers=self._get_headers(),
@@ -240,7 +270,7 @@ class PromotiveAPIService:
             if product:
                 params["product"] = product
             
-            response = requests.get(
+            response = _http.get(
                 f"{self.base_url}/part/list",
                 params=params,
                 headers=self._get_headers(),
@@ -250,7 +280,7 @@ class PromotiveAPIService:
             if response.status_code in [401, 403]:
                 # Intentar reautenticar una vez
                 if await self.authenticate():
-                    response = requests.get(
+                    response = _http.get(
                         f"{self.base_url}/part/list",
                         params=params,
                         headers=self._get_headers(),
@@ -281,7 +311,7 @@ class PromotiveAPIService:
         reauthenticated = False
         for attempt in range(3):
             response = await asyncio.to_thread(
-                requests.get, f"{self.base_url}/part/list",
+                _http.get, f"{self.base_url}/part/list",
                 params=params, headers=self._get_headers(), timeout=30
             )
             if response.status_code in [401, 403] and not reauthenticated:
@@ -321,7 +351,7 @@ class PromotiveAPIService:
             raise Exception("No se pudo autenticar con SpecParts API")
 
         try:
-            response = requests.get(
+            response = _http.get(
                 f"{self.base_url}/vehicle/list",
                 params={"lang": 1, "engine_family": engine_family, "limit": 10},
                 headers=self._get_headers(),
@@ -329,7 +359,7 @@ class PromotiveAPIService:
             )
             if response.status_code in [401, 403]:
                 if await self.authenticate():
-                    response = requests.get(
+                    response = _http.get(
                         f"{self.base_url}/vehicle/list",
                         params={"lang": 1, "engine_family": engine_family, "limit": 10},
                         headers=self._get_headers(),
@@ -384,7 +414,7 @@ class PromotiveAPIService:
 
         try:
             def _get():
-                return requests.get(
+                return _http.get(
                     f"{self.base_url}/single-part/{part_id}",
                     params={"output": "v1"},
                     headers=self._get_headers(),

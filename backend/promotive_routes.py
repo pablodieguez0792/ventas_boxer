@@ -385,8 +385,10 @@ async def search_parts(
         }
 
     try:
+        promotive_store.current_term.set(promotive_store.query_key(search))
         guardada = promotive_store.get_query(search, page, limit)
         if guardada and guardada["fresh"] and not refresh:
+            promotive_store.log_call("cache")
             return respuesta(guardada["data"], guardada["paging"], guardada["fetched_at"], hit=True)
 
         global promotive_service
@@ -414,3 +416,9 @@ async def search_parts(
 async def promotive_cache_status():
     """Estado del caché de búsquedas de Promotive (cantidad, vencidas, tamaño)."""
     return promotive_store.stats()
+
+
+@router.get("/metrics")
+async def promotive_metrics():
+    """Cantidad de llamadas hechas a la API de Promotive (para medir el costo de cada búsqueda)."""
+    return promotive_store.metrics()
